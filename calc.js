@@ -8,8 +8,11 @@
      수동 전환(초 / 밀리초) · JWT exp 전용 모드(10자리 초만 허용, 13자리 ms 오류).
    - 엄격한 유효 범위: 초 0 ~ 9999999999 / 밀리초 0 ~ 9999999999999
      (1970-01-01T00:00:00.000Z ~ 2286-11-20T17:46:39.999Z UTC).
-   - 오류 안내: 11~12자리 모호, 14자리 이상, 음수, 소수, 비숫자, 범위 밖,
-     JWT exp에 13자리(ms) — 결과를 억지로 만들지 않고 오류 객체를 돌려준다.
+   - 선행 0 정규화: "0001798580000" → "1798580000"(10자리 초), "0000" → "0".
+     자릿수(digits)는 앞자리 0을 지운 뒤의 값으로 센다.
+   - 오류 안내: 11~12자리 모호(밀리초로 해석했을 때의 UTC/KST 날짜 표시), 14자리 이상,
+     음수, 소수, 비숫자, 범위 밖, JWT exp에 13자리(ms) — 결과를 억지로 만들지 않고
+     오류 객체를 돌려준다.
    - 출력: UTC ISO 8601(Z) · KST ISO 8601(+09:00) · 한국어 읽기 형식 ·
      기준 시각 대비 상대 시간("N일 전/후"), 모두 밀리초 3자리 포함.
    - 참고 칩: 2,147,483,647초(2038년 문제 32비트 signed int 상한) 경계·초과 안내,
@@ -53,8 +56,14 @@ var TimestampCore = (function () {
     return s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   }
 
-  function makeError(code, title, message, hint) {
-    return { ok: false, error: { code: code, title: title, message: message, hint: hint || '' } };
+  function makeError(code, title, message, hint, extra) {
+    var err = { code: code, title: title, message: message, hint: hint || '' };
+    if (extra) {
+      for (var k in extra) {
+        if (Object.prototype.hasOwnProperty.call(extra, k)) err[k] = extra[k];
+      }
+    }
+    return { ok: false, error: err };
   }
 
   function normalizeMode(mode) {
@@ -192,35 +201,51 @@ var TimestampCore = (function () {
         '밀리초가 필요하면 소수가 아니라 13자리 정수(예: 1798580000000)로 입력하세요.');
     }
 
-    var digits = trimmed.length;
+    /* 선행 0 정규화: 자릿수(digits)를 세기 전에 앞자리 0을 지운다.
+       "0001798580000" → "1798580000"(10자리 초), "0000" → "0"(1자리).
+       정규화 전에 자릿수를 세면 13자리 밀리초로 잘못 판별되므로 순서를 지킨다. */
+    var normalized = trimmed.replace(/^0+(?=\d)/, '');
+    var leadingZeros = trimmed.length - normalized.length;
+    var leadNote = leadingZeros > 0
+      ? '앞자리 0 ' + leadingZeros + '개를 떼어 낸 ' + normalized + '(' + normalized.length + '자리) 기준입니다. '
+      : '';
+    var digits = normalized.length;
     var unit = null; /* 'sec' | 'ms' | 'jwt' */
 
     if (mode === 'auto') {
       if (digits <= 10) {
         unit = 'sec';
       } else if (digits <= 12) {
+        /* 11~12자리: 자동 판별하지 않고 오류로 안내하되, 밀리초로 해석했을 때의 계산 날짜(UTC/KST)를 함께 보여 준다. */
+        var ambMs = Number(normalized);
+        var ambUtc = formatUTC(ambMs);
+        var ambKst = formatKST(ambMs);
         return makeError('AMBIGUOUS', '자릿수가 모호합니다 — 11~12자리',
-          '입력한 ' + digits + '자리 숫자는 자동으로 초(10자리)인지 밀리초(13자리)인지 판별할 수 없습니다. 결과를 억지로 만들지 않았습니다. 11~12자리 값은 초 상한(9999999999)을 넘기 때문에 초로는 범위 밖이고, 밀리초라면 1970-04-26 ~ 2001-09-09 사이 시각입니다.',
-          '아래 단위에서 「초 (s)」 또는 「밀리초 (ms)」를 직접 선택하세요. 11~12자리 값은 대부분 밀리초입니다.');
+          leadNote + '입력한 ' + digits + '자리 숫자는 자동으로 초(10자리)인지 밀리초(13자리)인지 판별할 수 없습니다. 결과를 억지로 만들지 않았습니다. 11~12자리 값은 초 상한(9999999999)을 넘기 때문에 초로는 범위 밖이고, 이 값을 밀리초로 해석하면 UTC ' + ambUtc + ' / KST ' + ambKst + '입니다.',
+          '아래 단위에서 「초 (s)」 또는 「밀리초 (ms)」를 직접 선택하세요. 「밀리초 (ms)」를 고르면 UTC ' + ambUtc + ' 시각으로 변환됩니다. 11~12자리 값은 대부분 밀리초입니다.',
+          { normalized: normalized, leadingZeros: leadingZeros, digits: digits, msUtcISO: ambUtc, msKstISO: ambKst });
       } else if (digits === 13) {
         unit = 'ms';
       } else {
         return makeError('OUT_OF_RANGE', '지원 범위 밖 — 14자리 이상',
-          '입력은 ' + digits + '자리로 14자리 이상입니다. 초는 최대 10자리(9999999999), 밀리초는 최대 13자리(9999999999999)까지 지원합니다. 지원 범위는 1970-01-01T00:00:00.000Z ~ 2286-11-20T17:46:39.999Z UTC입니다.',
-          '자릿수를 확인하고 단위(초 / 밀리초)를 직접 선택해 보세요.');
+          leadNote + '입력은 ' + digits + '자리로 14자리 이상입니다. 초는 최대 10자리(9999999999), 밀리초는 최대 13자리(9999999999999)까지 지원합니다. 지원 범위는 1970-01-01T00:00:00.000Z ~ 2286-11-20T17:46:39.999Z UTC입니다.',
+          '자릿수를 확인하고 단위(초 / 밀리초)를 직접 선택해 보세요.',
+          { normalized: normalized, leadingZeros: leadingZeros, digits: digits });
       }
     } else if (mode === 'sec') {
       if (digits > 10) {
         return makeError('OUT_OF_RANGE', '지원 범위 밖 — 초 상한 초과',
-          '초 단위 상한은 9999999999(2286-11-20T17:46:39Z)입니다. 입력한 값은 ' + digits + '자리로 상한을 넘었습니다.',
-          '범위 안의 값으로 다시 입력하거나, 밀리초(ms) 단위라면 단위를 「밀리초 (ms)」로 바꾸세요.');
+          leadNote + '초 단위 상한은 9999999999(2286-11-20T17:46:39Z)입니다. 입력한 값은 ' + digits + '자리로 상한을 넘었습니다.',
+          '범위 안의 값으로 다시 입력하거나, 밀리초(ms) 단위라면 단위를 「밀리초 (ms)」로 바꾸세요.',
+          { normalized: normalized, leadingZeros: leadingZeros, digits: digits });
       }
       unit = 'sec';
     } else if (mode === 'ms') {
       if (digits > 13) {
         return makeError('OUT_OF_RANGE', '지원 범위 밖 — 밀리초 상한 초과',
-          '밀리초 단위 상한은 9999999999999(2286-11-20T17:46:39.999Z)입니다. 입력한 값은 ' + digits + '자리로 상한을 넘었습니다.',
-          '범위 안의 값으로 다시 입력하거나, 초 단위라면 단위를 「초 (s)」로 바꾸세요.');
+          leadNote + '밀리초 단위 상한은 9999999999999(2286-11-20T17:46:39.999Z)입니다. 입력한 값은 ' + digits + '자리로 상한을 넘었습니다.',
+          '범위 안의 값으로 다시 입력하거나, 초 단위라면 단위를 「초 (s)」로 바꾸세요.',
+          { normalized: normalized, leadingZeros: leadingZeros, digits: digits });
       }
       unit = 'ms';
     } else { /* jwt */
@@ -228,14 +253,15 @@ var TimestampCore = (function () {
         var why = digits === 13
           ? '13자리 밀리초 값은 JWT exp에 넣을 수 없습니다. RFC 7519의 NumericDate는 1970-01-01T00:00:00Z부터 흐른 초(seconds) 단위입니다.'
           : '입력한 값은 ' + digits + '자리입니다. JWT exp에는 10자리 이하의 초 값(0 ~ 9999999999)만 넣을 수 있습니다.';
-        return makeError('JWT_SECONDS_ONLY', 'JWT exp 오류 — 10자리 초만 허용합니다', why,
-          '13자리 밀리초 값을 초로 바꾸려면 1000으로 나눈 정수를 쓰세요. 예: 1798580000000 → 1798580000.');
+        return makeError('JWT_SECONDS_ONLY', 'JWT exp 오류 — 10자리 초만 허용합니다', leadNote + why,
+          '13자리 밀리초 값을 초로 바꾸려면 1000으로 나눈 정수를 쓰세요. 예: 1798580000000 → 1798580000.',
+          { normalized: normalized, leadingZeros: leadingZeros, digits: digits });
       }
       unit = 'jwt';
     }
 
     /* 15자리 이하만 Number 로 정확히 읽는다(15자리 초과는 위에서 이미 오류) */
-    var value = Number(trimmed);
+    var value = Number(normalized);
     var epochMs;
 
     if (unit === 'sec' || unit === 'jwt') {
@@ -260,6 +286,9 @@ var TimestampCore = (function () {
       unit: unit === 'jwt' ? 'sec' : unit,
       isJwt: unit === 'jwt',
       digits: digits,
+      normalized: normalized,
+      leadingZeros: leadingZeros,
+      inputDigits: trimmed.length,
       epochMs: epochMs
     };
   }
@@ -284,6 +313,13 @@ var TimestampCore = (function () {
       chips.push({ code: 'UNIT_MS', tone: 'info', text: '수동 선택: 밀리초(ms) 단위로 해석했습니다.' });
     } else if (mode === 'jwt') {
       chips.push({ code: 'UNIT_JWT', tone: 'info', text: 'JWT exp 전용 모드: 10자리 초(sec)만 허용했습니다.' });
+    }
+
+    if (res.leadingZeros > 0) {
+      chips.push({
+        code: 'LEADING_ZEROS', tone: 'info',
+        text: '입력 ' + res.input + '의 앞자리 0 ' + res.leadingZeros + '개를 떼어 낸 ' + res.normalized + '(' + res.digits + '자리)을 기준으로 계산했습니다.'
+      });
     }
 
     var b = boundaryChips(res.epochMs);
@@ -322,6 +358,8 @@ var TimestampCore = (function () {
       unit: parsed.unit,
       isJwt: parsed.isJwt,
       digits: parsed.digits,
+      normalized: parsed.normalized,
+      leadingZeros: parsed.leadingZeros,
       input: String(raw).trim(),
       epochMs: epochMs,
       secondsValue: Math.floor(epochMs / 1000),
@@ -347,6 +385,9 @@ var TimestampCore = (function () {
       head = '수동 선택: 밀리초(ms)';
     } else {
       head = 'JWT exp 전용: 10자리 초(sec)';
+    }
+    if (res.leadingZeros > 0) {
+      return head + ' · 입력 ' + res.input + ' → ' + fmtNumber(res.normalized);
     }
     return head + ' · 입력 ' + fmtNumber(res.input);
   }
@@ -477,7 +518,11 @@ var TimestampCore = (function () {
     lines.push('유닉스 타임스탬프 → 날짜 변환 결과');
     if (meta.date) lines.push('생성: ' + meta.date);
     lines.push('단위 모드: ' + modeLabel(res.mode));
-    lines.push('입력: ' + res.input + ' (' + res.digits + '자리)');
+    if (res.ok && res.leadingZeros > 0) {
+      lines.push('입력: ' + res.input + ' → 정규화 ' + res.normalized + ' (' + res.digits + '자리)');
+    } else {
+      lines.push('입력: ' + res.input + ' (' + res.digits + '자리)');
+    }
     lines.push('');
     if (res.ok) {
       lines.push('[결과]');
