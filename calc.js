@@ -228,7 +228,7 @@ var TimestampCore = (function () {
         unit = 'ms';
       } else {
         return makeError('OUT_OF_RANGE', '지원 범위 밖 — 14자리 이상',
-          leadNote + '입력은 ' + digits + '자리로 14자리 이상입니다. 초는 최대 10자리(9999999999), 밀리초는 최대 13자리(9999999999999)까지 지원합니다. 지원 범위는 1970-01-01T00:00:00.000Z ~ 2286-11-20T17:46:39.999Z UTC입니다.',
+          leadNote + '입력한 값은 ' + digits + '자리로 상한(13자리)을 넘습니다. 초는 최대 10자리(9999999999), 밀리초는 최대 13자리(9999999999999)까지 지원합니다. 지원 범위는 1970-01-01T00:00:00.000Z ~ 2286-11-20T17:46:39.999Z UTC입니다.',
           '자릿수를 확인하고 단위(초 / 밀리초)를 직접 선택해 보세요.',
           { normalized: normalized, leadingZeros: leadingZeros, digits: digits });
       }
